@@ -14,7 +14,8 @@ class TriageStatsService
      */
     public function keywordStats(): array
     {
-        return $this->statsFor('trigger_keyword');
+        // Hand-created stories say nothing about which search phrase found them.
+        return $this->statsFor('trigger_keyword', [Story::ORIGIN_URL, Story::ORIGIN_NOTES]);
     }
 
     /**
@@ -24,13 +25,15 @@ class TriageStatsService
      */
     public function sourceStats(): array
     {
-        return $this->statsFor('source');
+        // "Curator notes" is not a source worth ranking, but a hand-pasted article
+        // URL still tells us what we think of that outlet.
+        return $this->statsFor('source', [Story::ORIGIN_NOTES]);
     }
 
     /**
      * @return array<string, array{used: int, scrapped: int, judged: int, accept_rate: ?float}>
      */
-    private function statsFor(string $column): array
+    private function statsFor(string $column, array $excludedOrigins = []): array
     {
         $acceptedPlaceholders = implode(',', array_fill(0, count(Story::ACCEPTED_STATUSES), '?'));
 
@@ -38,6 +41,7 @@ class TriageStatsService
             ->selectRaw("lower({$column}) as stats_key, sum(case when status in ({$acceptedPlaceholders}) then 1 else 0 end) as used, sum(case when status = ? then 1 else 0 end) as scrapped", [...Story::ACCEPTED_STATUSES, Story::STATUS_SCRAPPED])
             ->whereNotNull($column)
             ->where($column, '!=', '')
+            ->when($excludedOrigins !== [], fn ($query) => $query->whereNotIn('origin', $excludedOrigins))
             ->groupBy('stats_key')
             ->get();
 

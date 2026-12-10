@@ -16,9 +16,11 @@ class Story extends Model
         'source',
         'snippet',
         'status',
+        'origin',
         'trigger_keyword',
         'cluster_id',
         'raw_metadata',
+        'notes',
         'article_text',
         'image_url',
         'meta_description',
@@ -62,6 +64,18 @@ class Story extends Model
 
     public const STATUS_SKIPPED = 'assistant_skipped';
 
+    public const ORIGIN_DISCOVERED = 'discovered';
+
+    public const ORIGIN_URL = 'url';
+
+    public const ORIGIN_NOTES = 'notes';
+
+    public const ORIGINS = [
+        self::ORIGIN_DISCOVERED,
+        self::ORIGIN_URL,
+        self::ORIGIN_NOTES,
+    ];
+
     public const SCRAP_REASON_LABELS = [
         'not_uk' => 'Not UK related',
         'off_topic' => 'Off-topic',
@@ -81,6 +95,26 @@ class Story extends Model
     public function edits(): HasMany
     {
         return $this->hasMany(StoryEdit::class);
+    }
+
+    public function additions(): HasMany
+    {
+        return $this->hasMany(StoryAddition::class);
+    }
+
+    /**
+     * Reference URLs supplied when the story was created by hand.
+     *
+     * @return array<int, string>
+     */
+    public function referenceUrls(): array
+    {
+        return array_values(array_filter($this->raw_metadata['reference_urls'] ?? []));
+    }
+
+    public function wasHandCreated(): bool
+    {
+        return in_array($this->origin, [self::ORIGIN_URL, self::ORIGIN_NOTES], true);
     }
 
     public function scopeForStatus($query, string $status)

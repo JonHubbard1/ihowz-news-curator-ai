@@ -24,6 +24,13 @@ class ProcessStoryWithAi implements ShouldQueue
     public function handle(AiFactoryService $ai): void
     {
         $story = Story::findOrFail($this->storyId);
+
+        if ($story->origin === Story::ORIGIN_NOTES) {
+            $ai->processFromNotes($story);
+
+            return;
+        }
+
         $ai->process($story);
     }
 

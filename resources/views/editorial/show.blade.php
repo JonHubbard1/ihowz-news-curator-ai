@@ -3,6 +3,7 @@
 @section('title', 'Review Draft')
 
 @section('content')
+    @php $pendingAdditions = $story->additions->filter(fn ($addition) => $addition->isPending()); @endphp
     <div x-data="imageGenerator({{ $story->id }}, {{ json_encode(session('previousImageUrl', $story->image_url)) }})" x-init="startPolling()" :class="{ 'pointer-events-none': showOverlay }">
         <div class="mb-4">
             <a href="{{ route('editorial') }}" class="text-sm font-medium text-gray-500 hover:text-gray-900">← Back to Editorial</a>
@@ -96,6 +97,75 @@
             </div>
         </form>
 
+        @if ($story->notes)
+            <details class="mt-4 rounded-xl border border-gray-200 bg-gray-50 p-3">
+                <summary class="text-sm font-semibold text-gray-700">The notes this was written from</summary>
+                <p class="mt-2 whitespace-pre-line text-xs leading-relaxed text-gray-600">{{ $story->notes }}</p>
+                @if ($story->referenceUrls() !== [])
+                    <ul class="mt-2 space-y-1">
+                        @foreach ($story->referenceUrls() as $reference)
+                            <li>
+                                <a href="{{ $reference }}" target="_blank" rel="noopener" class="break-all text-xs font-medium text-teal-700 hover:underline">{{ $reference }}</a>
+                            </li>
+                        @endforeach
+                    </ul>
+                @endif
+            </details>
+        @endif
+
+        @if ($story->additions->isNotEmpty())
+            <section class="mt-4 rounded-xl border p-4 {{ $pendingAdditions->isNotEmpty() ? 'border-amber-300 bg-amber-50' : 'border-gray-200 bg-white' }}">
+                <h3 class="text-sm font-semibold uppercase tracking-wide {{ $pendingAdditions->isNotEmpty() ? 'text-amber-800' : 'text-gray-500' }}">
+                    Statements from outside your notes
+                </h3>
+                <p class="mt-1 text-xs leading-relaxed text-gray-600">
+                    The assistant added {{ $story->additions->count() }} {{ Str::plural('statement', $story->additions->count()) }} that {{ $story->additions->count() === 1 ? 'was not' : 'were not' }} in your notes. Check each source, then keep or remove it. Publishing stays blocked until every one is decided.
+                </p>
+
+                <form method="POST" action="{{ route('editorial.additions', $story) }}" class="mt-3 space-y-3">
+                    @csrf
+
+                    @foreach ($story->additions as $addition)
+                        <div class="rounded-lg border border-gray-200 bg-white p-3">
+                            <p class="text-sm leading-relaxed text-gray-900">“{{ $addition->claim }}”</p>
+                            <p class="mt-1 text-xs font-semibold text-gray-700">Source: {{ $addition->source }}</p>
+                            <p class="mt-0.5 text-xs text-gray-500">
+                                {{ $addition->kind === \App\Models\StoryAddition::KIND_REFERENCE ? 'Taken from a reference link you supplied' : 'Added from the assistant’s general PRS knowledge' }}
+                            </p>
+                            @if ($addition->url)
+                                <a href="{{ $addition->url }}" target="_blank" rel="noopener" class="mt-1 inline-block break-all text-xs font-medium text-teal-700 hover:underline">{{ $addition->url }}</a>
+                            @endif
+
+                            @if ($addition->isPending())
+                                <div class="mt-2 flex gap-2">
+                                    <label class="flex-1">
+                                        <input type="radio" name="decisions[{{ $addition->id }}]" value="keep" class="peer sr-only" required>
+                                        <span class="block cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 text-center text-xs font-semibold text-gray-700 peer-checked:border-green-600 peer-checked:bg-green-600 peer-checked:text-white">Keep it</span>
+                                    </label>
+                                    <label class="flex-1">
+                                        <input type="radio" name="decisions[{{ $addition->id }}]" value="remove" class="peer sr-only" required>
+                                        <span class="block cursor-pointer rounded-lg border border-gray-300 bg-white px-3 py-2 text-center text-xs font-semibold text-gray-700 peer-checked:border-red-600 peer-checked:bg-red-600 peer-checked:text-white">Remove it</span>
+                                    </label>
+                                </div>
+                            @else
+                                <p class="mt-2 text-xs font-semibold {{ $addition->status === \App\Models\StoryAddition::STATUS_APPROVED ? 'text-green-700' : 'text-red-700' }}">
+                                    {{ $addition->status === \App\Models\StoryAddition::STATUS_APPROVED ? 'Kept — you approved this source' : 'Removed from the article' }}
+                                    · {{ $addition->resolvedBy?->name ?? 'Unknown' }} · {{ $addition->resolved_at?->diffForHumans() }}
+                                </p>
+                            @endif
+                        </div>
+                    @endforeach
+
+                    @if ($pendingAdditions->isNotEmpty())
+                        <button type="submit" class="w-full rounded-lg bg-gray-900 px-4 py-3 text-sm font-semibold text-white active:bg-gray-800">
+                            Save my decisions
+                        </button>
+                        <p class="text-xs leading-relaxed text-gray-500">Removing a statement deletes that sentence from the article. If you had already reworded it, the sentence will not be found — delete it in the editor, then save this again.</p>
+                    @endif
+                </form>
+            </section>
+        @endif
+
         <form method="POST" action="{{ route('editorial.regenerate-image', $story) }}" class="mt-4" @submit.prevent="submitRegenerate">
             @csrf
             <button type="submit" class="w-full rounded-lg border border-gray-300 bg-white px-4 py-3 text-sm font-semibold text-gray-700 active:bg-gray-100">
@@ -105,9 +175,19 @@
 
         <form method="POST" action="{{ route('editorial.publish', $story) }}" class="mt-6">
             @csrf
-            <button type="submit" class="w-full rounded-lg bg-green-600 px-4 py-4 text-base font-bold text-white shadow-lg active:bg-green-700">
-                Publish to iHowz
-            </button>
+            @if ($pendingAdditions->isNotEmpty())
+                <p class="mb-2 rounded-lg bg-amber-100 p-3 text-xs font-semibold text-amber-900">
+                    Publishing is locked while {{ $pendingAdditions->count() }} {{ Str::plural('statement', $pendingAdditions->count()) }} from outside your notes are undecided. Keep or remove them above.
+                </p>
+                <button type="button" disabled
+                    class="w-full cursor-not-allowed rounded-lg bg-gray-300 px-4 py-4 text-base font-bold text-gray-500">
+                    Publish to iHowz
+                </button>
+            @else
+                <button type="submit" class="w-full rounded-lg bg-green-600 px-4 py-4 text-base font-bold text-white shadow-lg active:bg-green-700">
+                    Publish to iHowz
+                </button>
+            @endif
         </form>
 
         <script>
