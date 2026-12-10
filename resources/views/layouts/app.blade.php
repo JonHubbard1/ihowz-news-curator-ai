@@ -52,6 +52,11 @@
                     </a>
                 </li>
                 <li>
+                    <a href="{{ route('create') }}" @click="menuOpen = false" class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-100">
+                        <span class="h-2 w-2 rounded-full bg-indigo-500"></span> Create a Story
+                    </a>
+                </li>
+                <li>
                     <a href="{{ route('search-terms.index') }}" @click="menuOpen = false" class="flex items-center gap-3 rounded-lg px-3 py-3 text-sm font-medium text-gray-700 hover:bg-gray-100">
                         <span class="h-2 w-2 rounded-full bg-green-500"></span> Search Terms
                     </a>

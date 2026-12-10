@@ -22,10 +22,12 @@
                         </svg>
                         <div class="min-w-0 flex-1">
                             <h3 class="truncate text-sm font-semibold text-gray-900">{{ $story->headline }}</h3>
-                            <p class="text-xs text-gray-500">{{ match ($story->status) {
-                                \App\Models\Story::STATUS_USED => 'Queued in the AI factory…',
-                                \App\Models\Story::STATUS_PROCESSING => 'Generating article & image…',
-                                \App\Models\Story::STATUS_PUBLISHING => 'Publishing to WordPress…',
+                            <p class="text-xs text-gray-500">{{ match (true) {
+                                $story->origin === \App\Models\Story::ORIGIN_NOTES && $story->status === \App\Models\Story::STATUS_USED => 'Queued — writing from your notes…',
+                                $story->origin === \App\Models\Story::ORIGIN_NOTES => 'Turning your notes into an article…',
+                                $story->status === \App\Models\Story::STATUS_USED => 'Queued in the AI factory…',
+                                $story->status === \App\Models\Story::STATUS_PROCESSING => 'Generating article & image…',
+                                $story->status === \App\Models\Story::STATUS_PUBLISHING => 'Publishing to WordPress…',
                                 default => 'Working…',
                             } }}</p>
                         </div>
@@ -51,6 +53,18 @@
                     @endif
                     <div class="min-w-0 flex-1">
                         <h3 class="truncate text-sm font-semibold text-gray-900">{{ $story->headline }}</h3>
+                        <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                            @if ($story->origin === \App\Models\Story::ORIGIN_NOTES)
+                                <span class="rounded bg-purple-100 px-2 py-0.5 font-medium text-purple-800">From my notes</span>
+                            @elseif ($story->origin === \App\Models\Story::ORIGIN_URL)
+                                <span class="rounded bg-indigo-100 px-2 py-0.5 font-medium text-indigo-800">Added by URL</span>
+                            @endif
+                            @if ($story->pending_additions_count > 0)
+                                <span class="rounded bg-amber-100 px-2 py-0.5 font-medium text-amber-800">
+                                    Needs approval: {{ $story->pending_additions_count }} {{ Str::plural('statement', $story->pending_additions_count) }}
+                                </span>
+                            @endif
+                        </div>
                         <p class="mt-1 line-clamp-2 text-xs text-gray-500">{{ Str::limit(strip_tags($story->article_text ?: ''), 120) }}</p>
                         <a href="{{ route('editorial.show', $story) }}" class="mt-2 inline-block text-sm font-medium text-teal-700">Review →</a>
                     </div>

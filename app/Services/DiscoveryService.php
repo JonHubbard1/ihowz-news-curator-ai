@@ -81,6 +81,126 @@ class DiscoveryService
         return $count;
     }
 
+    /**
+     * Read a single page a curator pasted in by hand, so the story card and the
+     * AI factory both start from the real headline rather than a blank.
+     *
+     * @return array{url: string, headline: string, source: string|null, snippet: string|null, readable: bool}
+     */
+    public function fromUrl(string $url): array
+    {
+        $resolved = $this->resolveGoogleNewsUrl($this->normaliseUrl($url));
+        $finalUrl = $resolved;
+        $html = '';
+
+        try {
+            $response = Http::withOptions(['verify' => false, 'allow_redirects' => true])
+                ->timeout(15)
+                ->withHeaders(['User-Agent' => 'Mozilla/5.0 (compatible; iHowzBot/1.0)'])
+                ->get($resolved);
+
+            $finalUrl = (string) $response->effectiveUri();
+            $html = $response->successful() ? $response->body() : '';
+        } catch (\Throwable) {
+            // An unreadable page still becomes a story: the AI factory retries the
+            // fetch itself and can work from the headline if it fails again.
+        }
+
+        return [
+            'url' => $this->normaliseUrl($finalUrl),
+            'headline' => Str::limit($this->extractPageTitle($html) ?? $this->headlineFromPath($finalUrl), 500),
+            'source' => $this->hostFor((string) parse_url($finalUrl, PHP_URL_HOST)),
+            'snippet' => Str::limit($this->extractMetaDescription($html) ?? '', 600),
+            'readable' => trim($html) !== '',
+        ];
+    }
+
+    private function extractPageTitle(string $html): ?string
+    {
+        foreach ($this->pageHeadValues($html) as $value) {
+            if (trim($value) !== '') {
+                return strip_tags($value);
+            }
+        }
+
+        return null;
+    }
+
+    private function extractMetaDescription(string $html): ?string
+    {
+        if (trim($html) === '') {
+            return null;
+        }
+
+        $dom = $this->dom($html);
+        $xpath = new \DOMXPath($dom);
+
+        foreach (['//meta[@property="og:description"]/@content', '//meta[@name="description"]/@content'] as $query) {
+            foreach ($xpath->query($query) as $attribute) {
+                if (trim($attribute->nodeValue) !== '') {
+                    return trim($attribute->nodeValue);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function pageHeadValues(string $html): array
+    {
+        if (trim($html) === '') {
+            return [];
+        }
+
+        $dom = $this->dom($html);
+        $xpath = new \DOMXPath($dom);
+        $values = [];
+
+        foreach (['//meta[@property="og:title"]/@content', '//meta[@name="twitter:title"]/@content'] as $query) {
+            foreach ($xpath->query($query) as $attribute) {
+                $values[] = (string) $attribute->nodeValue;
+            }
+        }
+
+        foreach ($xpath->query('//title') as $node) {
+            $values[] = (string) $node->textContent;
+        }
+
+        return $values;
+    }
+
+    private function dom(string $html): \DOMDocument
+    {
+        $dom = new \DOMDocument;
+        libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+        libxml_clear_errors();
+
+        return $dom;
+    }
+
+    private function headlineFromPath(string $url): string
+    {
+        $path = trim((string) parse_url($url, PHP_URL_PATH), '/');
+        $segment = $path !== '' ? collect(explode('/', $path))->filter()->last() : (string) parse_url($url, PHP_URL_HOST);
+        $words = preg_replace('/\.(html?|php)$/i', '', (string) $segment);
+        $words = ucwords(str_replace(['-', '_'], ' ', (string) $words));
+
+        return trim($words) !== '' ? trim($words) : $url;
+    }
+
+    private function hostFor(?string $host): ?string
+    {
+        if (! $host) {
+            return null;
+        }
+
+        return str_starts_with($host, 'www.') ? substr($host, 4) : $host;
+    }
+
     private function keywords(): array
     {
         $terms = SearchTerm::active()

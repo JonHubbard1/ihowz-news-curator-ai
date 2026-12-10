@@ -77,9 +77,10 @@ Go to **Admin** in the app to set:
 ## Workflow
 
 1. **Triage Feed** — review discovered PRS stories, tap **Use** or **Scrap**.
-2. **AI Factory** — queued job reads the source URL, rewrites the article, generates a DALL-E image, suggests category/tags.
-3. **Editorial Feed** — review and edit the draft, run AI commands, regenerate image.
-4. **Publish** — one tap pushes to WordPress with featured image, categories, and tags.
+2. **Create a Story** — bypass discovery with **From a news URL** (paste any article link) or **From your own notes** (bullet points, plus up to 3 optional reference links).
+3. **AI Factory** — queued job reads the source URL (or your notes and references), rewrites the article, generates a banner image, suggests category/tags.
+4. **Editorial Feed** — review and edit the draft, run AI commands, regenerate image. Any statement a notes-based draft adds beyond your notes is listed with its source and must be kept or removed before publishing is unlocked.
+5. **Publish** — one tap pushes to WordPress with featured image, categories, and tags.
 
 ## Scheduler
 

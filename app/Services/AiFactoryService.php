@@ -4,10 +4,12 @@ namespace App\Services;
 
 use App\Models\AiSetting;
 use App\Models\Story;
+use App\Models\StoryAddition;
 use App\Models\StoryEdit;
 use GuzzleHttp\Client;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use OpenAI;
 use OpenAI\Exceptions\ErrorException;
 
@@ -133,6 +135,191 @@ class AiFactoryService
             $story->update(['status' => Story::STATUS_USED]);
             throw $e;
         }
+    }
+
+    /**
+     * Turn a curator's own notes into a draft. Unlike the discovery path this
+     * records every statement the model introduced beyond those notes, because
+     * those have to be approved or removed before the story can publish.
+     */
+    public function processFromNotes(Story $story): void
+    {
+        $story->update(['status' => Story::STATUS_PROCESSING]);
+
+        try {
+            $references = $this->gatherReferences($story);
+            [$headline, $article, $category, $tags, $meta, $additions] = $this->synthesizeFromNotes($story, $references);
+
+            $imageUrl = null;
+            try {
+                $imagePrompt = $this->generateImagePrompt($story, $headline, $article);
+                $imageUrl = $this->generateImage($story, $imagePrompt);
+            } catch (\Throwable $imageException) {
+                report($imageException);
+            }
+
+            $story->update([
+                'headline' => $headline,
+                'article_text' => $article,
+                'suggested_category' => $category,
+                'suggested_tags' => $tags,
+                'meta_description' => $meta,
+                'image_url' => $imageUrl,
+                'status' => Story::STATUS_DRAFT,
+            ]);
+
+            $this->recordAdditions($story, $additions);
+
+            StoryEdit::create([
+                'story_id' => $story->id,
+                'field' => 'article_text',
+                'previous_value' => '',
+                'new_value' => $article,
+                'ai_command' => 'notes:article (length:medium)',
+            ]);
+        } catch (\Throwable $e) {
+            $story->update(['status' => Story::STATUS_USED]);
+            throw $e;
+        }
+    }
+
+    /**
+     * Scrape the reference pages the curator supplied so the model is writing
+     * from real copy rather than recall alone.
+     */
+    private function gatherReferences(Story $story): string
+    {
+        $blocks = [];
+
+        foreach (array_slice($story->referenceUrls(), 0, 3) as $referenceUrl) {
+            $text = $this->researchUrl($referenceUrl);
+            if (trim($text) === '') {
+                continue;
+            }
+
+            $blocks[] = "Reference page: {$referenceUrl}\n".substr($text, 0, 4000);
+        }
+
+        return implode("\n\n", $blocks);
+    }
+
+    /**
+     * @return array{0: string, 1: string, 2: string, 3: array<int, string>, 4: string, 5: array<int, array<string, mixed>>}
+     */
+    private function synthesizeFromNotes(Story $story, string $references): array
+    {
+        $client = $this->client();
+        $settings = AiSetting::current();
+        $targetLength = (int) $settings->article_length_medium;
+        $brandName = config('news.brand_name');
+
+        $referenceBlock = $references !== ''
+            ? "REFERENCE PAGES (you may use these as sources):\n{$references}"
+            : 'No reference pages were supplied, so any fact beyond the notes comes from your own knowledge and must be labelled "General PRS background".';
+
+        $prompt = 'You are the senior editor for '.$brandName.", a trusted voice in the UK Private Rental Sector.
+
+A curator has handed you their own notes. Turn them into a publish-ready news article for landlords and letting agents.
+
+CURATOR'S NOTES:
+{$story->notes}
+
+{$referenceBlock}
+
+RULES:
+- Build the article on the curator's notes and use every point in them that is relevant.
+- You may add general context: explain how the law or process works and what the development means for landlords and agents.
+- Any specific fact you add that is NOT in the notes - figures, dates, statistics, named people or organisations, legislation, court rulings, prices - must also be listed in the \"external_facts\" array with the source it came from.
+- For each external fact give a \"source\" naming the publication, dataset or body (for example \"ONS private rental market data, June 2026\" or \"Renters (Reform) Bill 2025\"). Use \"General PRS background\" when the point comes from your general knowledge with no identifiable publication.
+- Set \"kind\" to \"reference\" when the fact came from one of the reference pages above, otherwise \"background\".
+- Copy each \"claim\" word for word from the sentence as it appears in your article.
+- Never invent quotes. Never state a figure you cannot attribute - if you cannot name a source, leave it out.
+- Tone: {$this->brandVoice()}. Target length: approximately {$targetLength} words.
+- Structure: compelling headline, 1-paragraph intro, 3-5 concise body paragraphs, 1-paragraph practical takeaway.
+- Suggest a WordPress category (max 30 chars) and 3-5 tags.
+- Write a meta description (max 160 chars) that encourages clicks.
+- The 'headline' field must contain ONLY the headline text. The 'article' field must contain ONLY the article body. Use Markdown for structure: headings (##), bold, and paragraphs. Do NOT put the headline inside the article body, and do NOT mark external facts inside the body - list them only in external_facts.
+
+Return ONLY valid JSON in this exact format:
+{
+  \"headline\": \"...\",
+  \"article\": \"...\",
+  \"category\": \"...\",
+  \"tags\": [\"...\"],
+  \"meta_description\": \"...\",
+  \"external_facts\": [
+    {\"claim\": \"...\", \"source\": \"...\", \"url\": \"...\", \"kind\": \"reference|background\"}
+  ]
+}";
+
+        $model = $this->llmModel();
+        $response = $client->chat()->create([
+            'model' => $model,
+            'temperature' => 0.7,
+            'messages' => [
+                ['role' => 'system', 'content' => 'You are a careful UK property-industry content editor. Output only valid JSON. Never publish an unsourced claim.'],
+                ['role' => 'user', 'content' => $prompt],
+            ],
+        ]);
+
+        $this->costLogger->logLlm($story, $model, $response->toArray());
+
+        $content = trim($response->choices[0]->message->content);
+        $content = preg_replace('/^```json\s*|\s*```$/m', '', $content);
+        $data = json_decode($content, true) ?: [];
+
+        $articleBody = $data['article'] ?? '';
+        if ($articleBody !== '') {
+            $articleBody = str($articleBody)->markdown()->toString();
+        }
+
+        return [
+            $data['headline'] ?? $story->headline,
+            $articleBody,
+            $data['category'] ?? 'News',
+            $data['tags'] ?? [],
+            $data['meta_description'] ?? '',
+            $data['external_facts'] ?? [],
+        ];
+    }
+
+    /**
+     * @param  array<int, mixed>  $additions
+     */
+    private function recordAdditions(Story $story, array $additions): void
+    {
+        foreach ($additions as $addition) {
+            if (! is_array($addition)) {
+                continue;
+            }
+
+            $claim = $this->normaliseClaim((string) ($addition['claim'] ?? ''));
+            if ($claim === '') {
+                continue;
+            }
+
+            StoryAddition::create([
+                'story_id' => $story->id,
+                'claim' => $claim,
+                'source' => Str::limit(trim((string) ($addition['source'] ?? '')) ?: 'General PRS background', 255),
+                'url' => isset($addition['url']) && filter_var($addition['url'], FILTER_VALIDATE_URL) ? $addition['url'] : null,
+                'kind' => ($addition['kind'] ?? null) === StoryAddition::KIND_REFERENCE ? StoryAddition::KIND_REFERENCE : StoryAddition::KIND_BACKGROUND,
+                'status' => StoryAddition::STATUS_PENDING,
+            ]);
+        }
+    }
+
+    /**
+     * Strip Markdown the model may have echoed into the claim so it can still be
+     * found inside the converted HTML article.
+     */
+    private function normaliseClaim(string $claim): string
+    {
+        $claim = preg_replace('/\[(.*?)\]\((.*?)\)/', '$1', $claim) ?? $claim;
+        $claim = str_replace(['**', '__'], '', $claim);
+        $claim = trim($claim, " \t\n\0\x0B*-");
+
+        return trim(preg_replace('/\s+/u', ' ', $claim) ?? $claim);
     }
 
     public function applyCommand(Story $story, string $command): string
